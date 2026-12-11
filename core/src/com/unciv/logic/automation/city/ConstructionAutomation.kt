@@ -1,5 +1,7 @@
 package com.unciv.logic.automation.city
 
+import com.unciv.view.GameView
+import com.unciv.view.TileView
 import com.unciv.GUI
 import com.unciv.UncivGame
 import com.unciv.logic.automation.Automation
@@ -13,6 +15,7 @@ import com.unciv.logic.map.BFS
 import com.unciv.logic.map.mapunit.MapUnit
 import com.unciv.logic.map.tile.Tile
 import com.unciv.models.ruleset.Building
+import com.unciv.models.ruleset.Building.BuildingType
 import com.unciv.models.ruleset.IConstruction
 import com.unciv.models.ruleset.INonPerpetualConstruction
 import com.unciv.models.ruleset.MilestoneType
@@ -61,7 +64,7 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
     private val buildings = city.getRuleset().buildings.values.asSequence()
         .filterNot { (civInfo.isHuman() && it.name in city.disabledConstructions) || shouldAvoidConstruction(it) }
 
-    private val nonWonders = buildings.filterNot { it.isAnyWonder() }
+    private val nonWonders = buildings.filter { it.type == BuildingType.Building }
         .filterNot { buildableBuildings[it.name] == false } // if we already know that this building can't be built here then don't even consider it
 
     private val units = city.getRuleset().units.values.asSequence()
@@ -166,7 +169,7 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
         var modifier = 1 + sqrt(unitsToCitiesRatio) / 2
         if (isAtWar) modifier *= 2
 
-        if (Automation.afraidOfBarbarians(civInfo)) modifier = 2f // military units are pro-growth if pressured by barbs
+        if (Automation.afraidOfBarbarians(GameView(civInfo.gameInfo, civInfo).civView)) modifier = 2f // military units are pro-growth if pressured by barbs
         if (!cityIsOverAverageProduction) modifier /= 5 // higher production cities will deal with this
 
         val civilianUnit = city.getCenterTile().civilianUnit
@@ -184,7 +187,7 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
         val buildableWorkboatUnits = units
             .filter {
                 it.hasUnique(UniqueType.CreateWaterImprovements)
-                    && Automation.allowAutomatedConstruction(civInfo, city, it)
+                    && Automation.allowAutomatedConstruction(GameView(civInfo.gameInfo, civInfo).civView, city, it)
             }.filterBuildable()
             .toSet()
         if (buildableWorkboatUnits.isEmpty()) return
@@ -200,11 +203,13 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
 
         // Define what makes a tile worth sending a Workboat to
         // todo Prepare for mods that allow improving water tiles without a resource?
+        val gameView = GameView(civInfo.gameInfo, civInfo)
+        val civView = gameView.civView
         @Readonly
-        fun Tile.isWorthImproving(): Boolean {
-            if (getOwner() != civInfo) return false
-            if (!WorkerAutomation.hasWorkableSeaResource(this, civInfo)) return false
-            return WorkerAutomation.isNotBonusResourceOrWorkable(this, civInfo)
+        fun TileView.isWorthImproving(): Boolean {
+            if (getOwner() != civView) return false
+            if (!WorkerAutomation.hasWorkableSeaResource(this, civView)) return false
+            return WorkerAutomation.isNotBonusResourceOrWorkable(this, civView)
         }
 
         // Search for a tile justifying producing a Workboat
@@ -212,10 +217,10 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
         @Readonly
         fun findTileWorthImproving(): Boolean {
             val searchMaxTiles = civInfo.gameInfo.ruleset.modOptions.constants.workboatAutomationSearchMaxTiles
-            val bfs = BFS(city.getCenterTile()) {
+            val bfs = BFS(gameView.getTile(city.getCenterTile())) {
                 (it.isWater || it.isCityCenter())
-                    && (it.getOwner() == null || it.isFriendlyTerritory(civInfo))
-                    && it.isExplored(civInfo)  // Sending WB's through unexplored terrain would be cheating
+                    && (it.getOwner() == null || it.isFriendlyTerritory())
+                    && it.isExplored()  // Sending WB's through unexplored terrain would be cheating
             }
             do {
                 val tile = bfs.nextStep() ?: break
@@ -233,7 +238,7 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
         val workerEquivalents = units
             .filter {
                 it.hasUnique(UniqueType.BuildImprovements)
-                        && Automation.allowAutomatedConstruction(civInfo, city, it)
+                        && Automation.allowAutomatedConstruction(GameView(civInfo.gameInfo, civInfo).civView, city, it)
             }.filterBuildable()
         if (workerEquivalents.none()) return // for mods with no worker units
 
@@ -258,9 +263,9 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
     private fun addBuildingChoices() {
         val cityBaseline = computeCityBaseline()
         for (building in buildings.filterBuildable()) {
-            if (building.isWonder && city.isPuppet) continue
+            if (building.type != BuildingType.Building && city.isPuppet) continue
             // We shouldn't try to build wonders in undeveloped cities and empires
-            if (building.isWonder && (!cityIsOverAverageProduction || civInfo.cities.sumOf { it.population.population } < 12)) continue
+            if (building.type != BuildingType.Building && (!cityIsOverAverageProduction || civInfo.cities.sumOf { it.population.population } < 12)) continue
             addChoice(relativeCostEffectiveness, building, getValueOfBuilding(building, cityBaseline))
         }
     }
@@ -277,9 +282,9 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
     @Readonly
     private fun getOnetimeUniqueBonuses(building: Building): Float {
         var value = 0f
-        if (building.isWonder) {
+        if (building.type != BuildingType.Building) {
             // Buildings generally don't have these uniques, and Wonders generally only one of these, so we can save some time by not checking every building for every unique
-            if (!building.isNationalWonder) value -= civInfo.gameInfo.getAliveMajorCivs().sortedByDescending { it.getStatForRanking(RankingType.Technologies) }.indexOf(civInfo)
+            value -= civInfo.gameInfo.getAliveMajorCivs().sortedByDescending { it.getStatForRanking(RankingType.Technologies) }.indexOf(civInfo)
             // Wonders are a one-time occurence: value less if someone is going to build them before us anyways
             value += when {
                 building.hasUnique(UniqueType.OneTimeFreePolicy) || building.hasUnique(UniqueType.OneTimeAmountFreePolicies) -> civInfo.getPersonality().culture
@@ -359,7 +364,7 @@ class ConstructionAutomation(val cityConstructions: CityConstructions) {
             buildingStats[stat] *= personality.scaledFocus(PersonalityValue[stat])
         }
 
-        return Automation.rankStatsValue(buildingStats.clone(), civInfo)
+        return Automation.rankStatsValue(buildingStats.clone(), GameView(civInfo.gameInfo, civInfo).civView)
     }
 
     // NOT readonly safe, since it alters the tile ownership of real tiles

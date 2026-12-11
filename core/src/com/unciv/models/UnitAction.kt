@@ -1,11 +1,21 @@
 package com.unciv.models
 
 import com.unciv.Constants
+import com.unciv.logic.map.mapunit.PossibleUpgrade
 import com.unciv.models.ruleset.unique.Unique
 import com.unciv.models.ruleset.unit.BaseUnit
 import com.unciv.ui.components.fonts.Fonts
 import com.unciv.utils.hashOf
 
+
+/** Asks the player to confirm before a unit action is executed. Handled by the UI, direct invocation (e.g. automation) skips it.
+ *  @param question The text shown in the popup
+ *  @param confirmText The text for the confirm button
+ */
+class UnitActionConfirmation(
+    val question: String,
+    val confirmText: String
+)
 
 /** Unit Actions - class - carries dynamic data and actual execution.
  * Static properties are in [UnitActionType].
@@ -17,6 +27,11 @@ open class UnitAction(
     val isCurrentAction: Boolean = false,
     /** The unique this action stems from, if any - the UI takes its `UnitActionPriority` modifiers from here */
     val associatedUnique: Unique? = null,
+    /** If not null, the UI asks for confirmation before invoking [action] */
+    val confirmation: UnitActionConfirmation? = null,
+    /** Distinguishes between several actions of the same [type] - `null` for types that yield at most one action.
+     *  Stable between calls, so the view API can look the action up again by ([type], [id]) to invoke it. */
+    val id: String? = null,
     /** Action is Null if this unit *can* execute the action but *not right now* - it's embarked, out of moves, etc */
     val action: (() -> Unit)? = null
 ) {
@@ -46,12 +61,11 @@ open class UnitAction(
  */
 class UpgradeUnitAction(
     title: String,
-    val unitToUpgradeTo: BaseUnit,
-    val goldCostOfUpgrade: Int,
-    val newResourceRequirements: Counter<String>,
-    associatedUnique: Unique?,
+    val upgrade: PossibleUpgrade,
     action: (() -> Unit)?,
-) : UnitAction(UnitActionType.Upgrade, title, associatedUnique = associatedUnique, action = action)
+) : UnitAction(UnitActionType.Upgrade, title, associatedUnique = upgrade.unique, id = upgrade.upgradedUnit.name, action = action) {
+    val unitToUpgradeTo: BaseUnit get() = upgrade.upgradedUnit
+}
 
 /**
  * Unit Actions - generic enum with static, UI-independent properties
@@ -99,8 +113,7 @@ enum class UnitActionType(val value: String) {
     SpreadReligion("Spread [religionName]"),
     RemoveHeresy("Remove Heresy"),
     EnhanceReligion("Enhance a Religion"),
-    DisbandUnit("Disband unit"),
     GiftUnit("Gift unit"),
     Skip("Skip turn"),
-    AddInCapital("Add in capital"),
+    AddInCapital("Add in capital")
 }

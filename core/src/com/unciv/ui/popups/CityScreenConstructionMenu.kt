@@ -1,9 +1,11 @@
 package com.unciv.ui.popups
 
+import com.unciv.view.isBeingConstructedOrEnqueued
 import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.Stage
 import com.badlogic.gdx.scenes.scene2d.ui.Table
 import com.unciv.models.ruleset.Building
+import com.unciv.models.ruleset.Building.BuildingType
 import com.unciv.models.ruleset.IConstruction
 import com.unciv.models.ruleset.PerpetualConstruction
 import com.unciv.ui.components.input.KeyboardBinding
@@ -42,7 +44,7 @@ class CityScreenConstructionMenu(
     /** Check whether an "All cities" menu makes sense: `true` if there's more than one city, it's not a Wonder, and any city's queue matches [predicate]. */
     @Readonly private fun allCitiesEntryValid(predicate: (CityView) -> Boolean) =
         cityView.viewingCiv().cities().size > 1 &&
-        (construction as? Building)?.isAnyWonder() != true &&
+        (construction !is Building || construction.type == BuildingType.Building) &&
         candidateCities().any(predicate)
     private fun forAllCities(action: (CityView) -> Unit) =
         candidateCities().forEach(action)
@@ -104,18 +106,20 @@ class CityScreenConstructionMenu(
 
     @Readonly
     private fun canAddAllQueues() = allCitiesEntryValid {
-        it.constructions.canAddToQueue(construction) &&
+        val queue = it.constructions.constructionQueue // One snapshot for all checks on this city
+        it.constructions.canAddToQueue(construction, queue) &&
         !isConstructionImprovementCreationBuilding() &&
         // A Perpetual that is already queued can still be added says canAddToQueue, but here we don't want to count that
-        !(construction is PerpetualConstruction && it.constructions.isBeingConstructedOrEnqueued(constructionName))
+        !(construction is PerpetualConstruction && constructionName in queue)
     }
     private fun addAllQueues() = forAllCities { it.tryAddToQueueConstruction(construction) }
 
     @Readonly
     private fun canAddAllQueuesTop() = construction !is PerpetualConstruction &&
         allCitiesEntryValid {
-            (it.constructions.canAddToQueue(construction) && !isConstructionImprovementCreationBuilding()) ||
-            it.constructions.isEnqueuedForLater(constructionName) }
+            val queue = it.constructions.constructionQueue
+            (it.constructions.canAddToQueue(construction, queue) && !isConstructionImprovementCreationBuilding()) ||
+            queue.indexOf(constructionName) > 0 }
 
     private fun addAllQueuesTop() = forAllCities {
         val index = it.constructions.constructionQueue.indexOf(constructionName)

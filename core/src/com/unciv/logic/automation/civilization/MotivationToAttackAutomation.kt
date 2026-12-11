@@ -1,5 +1,8 @@
 package com.unciv.logic.automation.civilization
 
+import com.unciv.view.location
+import com.unciv.view.GameView
+import com.unciv.view.ForeignCivView
 import com.unciv.UncivGame
 import com.unciv.logic.battle.BattleDamage
 import com.unciv.logic.battle.CityCombatant
@@ -13,6 +16,7 @@ import com.unciv.logic.map.BFS
 import com.unciv.logic.map.MapPathing
 import com.unciv.logic.map.tile.Tile
 import com.unciv.models.ruleset.Building
+import com.unciv.models.ruleset.Building.BuildingType
 import com.unciv.models.ruleset.nation.PersonalityValue
 import com.unciv.models.ruleset.unique.UniqueType
 import com.unciv.models.ruleset.unit.BaseUnit
@@ -25,11 +29,15 @@ object MotivationToAttackAutomation {
     /** Will return the motivation to attack, but might short circuit if the value is guaranteed to
      * be lower than `atLeast`. So any values below `atLeast` should not be used for comparison. */
     @Readonly
-    fun hasAtLeastMotivationToAttack(civInfo: Civilization, targetCiv: Civilization, atLeast: Float): Float {
+    fun hasAtLeastMotivationToAttack(civInfo: Civilization, targetCivView: ForeignCivView, atLeast: Float): Float {
+        val targetCiv = targetCivView.getCiv()
         val diplomacyManager = civInfo.getDiplomacyManager(targetCiv)!!
         val personality = civInfo.getPersonality()
 
-        val targetCitiesWithOurCity = civInfo.threatManager.getNeighboringCitiesOfOtherCivs().filter { it.second.civ == targetCiv }.toList()
+        val civView = GameView(civInfo.gameInfo, civInfo).civView
+        val targetCitiesWithOurCity = ThreatManager.getNeighboringCitiesOfOtherCivs(civView).filter { it.second.owningCiv().getCiv() == targetCiv }
+            // Temporary - the logic below still works on City
+            .map { pair -> Pair(civInfo.cities.first { it.location == pair.first.location }, targetCiv.cities.first { it.location == pair.second.location }) }.toList()
         val targetCities = targetCitiesWithOurCity.map { it.second }
 
         if (targetCitiesWithOurCity.isEmpty()) return 0f
@@ -47,18 +55,18 @@ object MotivationToAttackAutomation {
         // If our personality is to declare war more then we should have a higher base motivation (a negative number closer to 0)
         modifiers.add(Pair("Base motivation", -(15f * personality.inverseScaledFocus(PersonalityValue.DeclareWar))))
 
-        modifiers.add(Pair("Relative combat strength", getCombatStrengthModifier(civInfo, targetCiv, ourCombatStrength, theirCombatStrength + 0.8f * civInfo.threatManager.getCombinedForceOfWarringCivs())))
+        modifiers.add(Pair("Relative combat strength", getCombatStrengthModifier(civInfo, targetCiv, ourCombatStrength, theirCombatStrength + 0.8f * ThreatManager.getCombinedForceOfWarringCivs(civView))))
         // TODO: For now this will be a very high value because the AI can't handle multiple fronts, this should be changed later though
-        modifiers.add(Pair("Concurrent wars", -civInfo.getCivsAtWarWith().count { it.isMajorCiv() && it != targetCiv } * 20f))
-        modifiers.add(Pair("Their concurrent wars", targetCiv.getCivsAtWarWith().count { it.isMajorCiv() } * 3f))
+        modifiers.add(Pair("Concurrent wars", -civInfo.getCivsAtWarWith().count { it.isMajorCiv && it != targetCiv } * 20f))
+        modifiers.add(Pair("Their concurrent wars", targetCiv.getCivsAtWarWith().count { it.isMajorCiv } * 3f))
 
         modifiers.add(Pair("Their allies", getDefensivePactAlliesScore(targetCiv, civInfo, baseForce, ourCombatStrength)))
 
-        if (civInfo.threatManager.getNeighboringCivilizations().none { it != targetCiv && it.isMajorCiv()
+        if (ThreatManager.getNeighboringCivilizations(civView).map { it.getCiv() }.none { it != targetCiv && it.isMajorCiv
                         && civInfo.getDiplomacyManager(it)!!.isRelationshipLevelLT(RelationshipLevel.Friend) })
             modifiers.add(Pair("No other threats", 10f))
 
-        if (targetCiv.isMajorCiv()) {
+        if (targetCiv.isMajorCiv) {
             val scoreRatioModifier = getScoreRatioModifier(targetCiv, civInfo)
             modifiers.add(Pair("Relative score", scoreRatioModifier))
 
@@ -111,7 +119,7 @@ object MotivationToAttackAutomation {
         // If their cities don't have any nearby cities that are also targets to us and it doesn't include their capital
         // Then there cities are likely isolated and a good target.
         if (targetCiv.getCapital(true) !in targetCities
-                && targetCities.all { theirCity -> !theirCity.neighboringCities.any { it !in targetCities } }) {
+                && targetCities.all { theirCity -> !theirCity.getNeighboringCities().any { it !in targetCities } }) {
             modifiers.add(Pair("Isolated city", 10f * personality.scaledFocus(PersonalityValue.Aggressive)))
         }
 
@@ -169,7 +177,7 @@ object MotivationToAttackAutomation {
                 modifiers.add(Pair("About to win", 15f))
             if (construction is BaseUnit && construction.hasUnique(UniqueType.AddInCapital))
                 modifiers.add(Pair("About to win", 15f))
-            wonderCount += city.cityConstructions.getBuiltBuildings().count { it.isWonder }
+            wonderCount += city.cityConstructions.getBuiltBuildings().count { it.type == BuildingType.Wonder }
         }
 
         // The more wonders they have, the more beneficial it is to conquer them
@@ -340,12 +348,18 @@ object MotivationToAttackAutomation {
             val cityToAttackFrom = attacksGroupedByCity.key
             var cityAttackValue = 0f
 
+            // Only paths shorter than 16 tiles are accepted below, and those never leave this radius.
+            // Without the limit, a failed search covers every reachable tile on the map.
+            @Readonly
+            fun isInAttackRange(tile: Tile) = tile.aerialDistanceTo(cityToAttackFrom.getCenterTile()) < 16
+
             // We only want to calculate the best attack path and use it's value
             // Land routes are clearly better than sea routes
             for ((_, cityToAttack) in attacksGroupedByCity.value) {
                 val landAttackPath = 
                     if (UncivGame.Current.settings.useAStarPathfinding) cityToAttackFrom.getLandAttackPath(cityToAttack, maxTurns = 17)
-                    else MapPathing.getConnection(civInfo, cityToAttackFrom.getCenterTile(), cityToAttack.getCenterTile(), ::isLandTileCanMoveThrough)
+                    else MapPathing.getConnection(civInfo, cityToAttackFrom.getCenterTile(), cityToAttack.getCenterTile(),
+                        predicate = { civ, tile -> isLandTileCanMoveThrough(civ, tile) && isInAttackRange(tile) })
                 if (landAttackPath != null && landAttackPath.size < 16) {
                     attackPaths.add(landAttackPath)
                     cityAttackValue = 3f
@@ -356,7 +370,8 @@ object MotivationToAttackAutomation {
 
                 val landAndSeaAttackPath =
                     if (UncivGame.Current.settings.useAStarPathfinding) cityToAttackFrom.getAmphibiousAttackPath(cityToAttack, maxTurns = 17)
-                    else MapPathing.getConnection(civInfo, cityToAttackFrom.getCenterTile(), cityToAttack.getCenterTile(), ::isTileCanMoveThrough)
+                    else MapPathing.getConnection(civInfo, cityToAttackFrom.getCenterTile(), cityToAttack.getCenterTile(),
+                        predicate = { civ, tile -> isTileCanMoveThrough(civ, tile) && isInAttackRange(tile) })
                 if (landAndSeaAttackPath != null  && landAndSeaAttackPath.size < 16) {
                     attackPaths.add(landAndSeaAttackPath)
                     cityAttackValue += 1
