@@ -135,7 +135,7 @@ class MapUnit : IsPartOfGameInfoSerialization {
     @Transient
     lateinit var currentTile: Tile
 
-    fun hasTile() = ::currentTile.isInitialized
+    @Readonly fun hasTile() = ::currentTile.isInitialized
 
     @Transient
     private var tempUniquesMap = UniqueMap()
@@ -477,11 +477,10 @@ class MapUnit : IsPartOfGameInfoSerialization {
     @Readonly fun getAirUnitMovementRange(): Int = getRange() * 2
 
     @Readonly
-    fun isEmbarked(): Boolean {
-        if (!baseUnit.isLandUnit) return false
-        if (cache.canMoveOnWater) return false
-        return currentTile.isWater
-    }
+    fun isEmbarked(): Boolean = mustEmbarkOnWater() && currentTile.isWater
+
+    @Readonly
+    private fun mustEmbarkOnWater() = baseUnit.isLandUnit && !cache.canMoveOnWater
 
     /** Whether this unit currently has an invisibility unique that hides it from [to] (ignores fog of war,
      * own-civ exemption, and detection). Callers checking whether a unit can actually be seen should use [isVisibleTo] instead. */
@@ -526,9 +525,7 @@ class MapUnit : IsPartOfGameInfoSerialization {
 
     @Readonly
     fun getHealAmountForCurrentTile() = when {
-        isEmbarked() -> 0 // embarked units can't heal
         health >= 100 -> 0 // No need to heal if at max health
-        hasUnique(UniqueType.HealOnlyByPillaging, checkCivInfoUniques = true) -> 0
         else -> healingAmountForTile(getTile(), noTerrainDamage = true)
     }
 
@@ -537,25 +534,32 @@ class MapUnit : IsPartOfGameInfoSerialization {
     /** Returns the health points [MapUnit] will receive if healing on [tile] */
     @Readonly
     fun healingAmountForTile(tile: Tile, noTerrainDamage: Boolean = false): Int {
+        if (tile.isWater && mustEmbarkOnWater()) return 0
+        val healingContext = cache.state.copy(tile = tile)
+        if (hasUnique(UniqueType.HealOnlyByPillaging, healingContext, checkCivInfoUniques = true)) return 0
+
         val isFriendlyTerritory = tile.isFriendlyTerritory(civ)
+        val hasWaterHealingPermission = tile.isWater &&
+            hasUnique(UniqueType.HealsOutsideFriendlyTerritory, healingContext, checkCivInfoUniques = true)
+        val healingUniques = getMatchingUniques(UniqueType.Heal, healingContext, checkCivInfoUniques = true)
 
         var healing = when {
             tile.isCityCenter() -> 25
             tile.isWater && isFriendlyTerritory && (baseUnit.isWaterUnit || isTransported) -> 20 // Water unit on friendly water
             tile.isWater && isFriendlyTerritory && cache.canMoveOnWater -> 20 // Treated as a water unit on friendly water
-            tile.isWater && !isFriendlyTerritory && hasUnique(UniqueType.HealsOutsideFriendlyTerritory, checkCivInfoUniques = true) -> 10 // Healing outside friendly territory, as on land
+            // On foreign water, a positive tile healing bonus (such as Supply's 15 HP) replaces the 10 HP base heal.
+            hasWaterHealingPermission && !isFriendlyTerritory && healingUniques.none {
+                it.params[0].toInt() > 0 && it.hasModifier(UniqueType.ConditionalInTiles)
+            } -> 10
             tile.isWater -> 0 // All other water cases
             isFriendlyTerritory -> 20 // Allied territory
             tile.getOwner() == null -> 10 // Neutral territory
             else -> 10 // Enemy territory
         }
 
-        @Suppress("KotlinConstantConditions") // Wrong warning. isWater **is** dynamic, set in Tile.setTerrainTransients
-        val mayHeal = healing > 0 || (tile.isWater && hasUnique(UniqueType.HealsOutsideFriendlyTerritory, checkCivInfoUniques = true))
-        @Suppress("KotlinConstantConditions") // Warning is right, but `return healing` reads nicer than `return 0`
-        if (!mayHeal) return healing
+        if (healing == 0 && !hasWaterHealingPermission) return 0
 
-        healing += getMatchingUniques(UniqueType.Heal, checkCivInfoUniques = true).sumOf { it.params[0].toInt() }
+        healing += healingUniques.sumOf { it.params[0].toInt() }
 
         val healingCity = tile.getTilesInDistance(1).firstOrNull {
             it.isCityCenter() && it.getCity()!!.getMatchingUniques(UniqueType.CityHealingUnits).any()
@@ -567,8 +571,8 @@ class MapUnit : IsPartOfGameInfoSerialization {
             }
         }
 
-        val maxAdjacentHealingBonus = currentTile.neighbors
-            .flatMap { it.getUnits() }.filter { it.civ == civ }
+        val maxAdjacentHealingBonus = tile.neighbors
+            .flatMap { it.getUnits() }.filter { it != this && it.civ == civ }
             .maxOfOrNull { it.adjacentHealingBonus() }
         if (maxAdjacentHealingBonus != null)
             healing += maxAdjacentHealingBonus
@@ -648,9 +652,14 @@ class MapUnit : IsPartOfGameInfoSerialization {
      *  Returns the free capacity of [this] carrier for [unit] or units matching the same Unique filters.
      *
      *  - Uses an optimizing algorithm that ensures complex overlapping filters are used to the max.
+     *  - [carriedUnits] defaults to transported aircraft on the current tile. Movement can supply
+     *    the projected aircraft at the destination instead.
      *  - See issue [#15087](https://github.com/yairm210/Unciv/issues/15087)
      */
-    fun checkCarryCapacity(unit: MapUnit): Int {
+    fun checkCarryCapacity(
+        unit: MapUnit,
+        carriedUnits: Sequence<MapUnit> = currentTile.airUnits.asSequence().filter { it.isTransported }
+    ): Int {
         // Fetch ALL "slots", not only those the new unit could occupy - otherwise we couldn't count optimally
         @LocalState
         val slots = mutableListOf<CarrierSlotMatcher.SlotRule>()
@@ -665,7 +674,7 @@ class MapUnit : IsPartOfGameInfoSerialization {
 
         return CarrierSlotMatcher.availableCapacity(
             slotRules = slots,
-            carriedUnits = currentTile.airUnits.asSequence().filter { it.isTransported },
+            carriedUnits = carriedUnits,
             newUnit = unit
         )
     }
