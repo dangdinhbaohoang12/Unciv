@@ -1,5 +1,3 @@
-
-
 package com.unciv.logic.map.mapunit.movement
 
 import com.unciv.Constants
@@ -656,6 +654,10 @@ class UnitMovement(val unit: MapUnit) {
     /**
      * Swaps this unit with the unit on the given tile
      * Precondition: this unit can swap-move to the given tile, as determined by canUnitSwapTo
+     *
+     * [moveToTile] can silently stop short or do nothing, and [MapUnit.putInTile] throws if the tile is not enterable,
+     * so even when [canUnitSwapTo] said yes the swap can fail halfway (see #15920).
+     * If that happens, both units (and their passengers) are put back where they started instead of crashing the turn.
      */
     fun swapMoveToTile(destination: Tile, keepEscorting: Boolean = false) {
         if (keepEscorting && unit.isEscorting()) return swapMoveEscortPair(destination)
@@ -670,6 +672,8 @@ class UnitMovement(val unit: MapUnit) {
         otherUnit.stopEscorting()
         val ourOldPosition = unit.getTile()
         val theirOldPosition = otherUnit.getTile()
+        val ourOldMovement = unit.currentMovement
+        val theirOldMovement = otherUnit.currentMovement
 
         val ourPayload = ourOldPosition.getUnits().filter { it.isTransported && unit.isTransportTypeOf(it) }.toList()
         val theirPayload = theirOldPosition.getUnits().filter { it.isTransported && otherUnit.isTransportTypeOf(it) }.toList()
@@ -693,16 +697,61 @@ class UnitMovement(val unit: MapUnit) {
         }
         // Step 5: Perform the another movement
         otherUnit.movement.moveToTile(ourOldPosition)
+        // Step 5b: moveToTile fails silently. If the other unit did not arrive, or we cannot enter its old tile
+        // (putInTile would throw IllegalStateException with exactly this check), undo everything.
+        if (otherUnit.getTile() != ourOldPosition || !unit.movement.canMoveTo(theirOldPosition)) {
+            rollbackFailedSwap(
+                otherUnit, theirOldPosition, theirOldMovement,
+                ourOldPosition, ourOldMovement, ourPayload
+            )
+            return
+        }
         // Step 6: Restore the position in the new tile after step 3
         unit.putInTile(theirOldPosition)
         for (payload in ourPayload) {
             payload.putInTile(theirOldPosition)
             payload.isTransported = true // restore the flag to not leave the payload in the city
         }
-        // Step 6: Update states
+        // Step 7: Update states
         otherUnit.mostRecentMoveType = UnitMovementMemoryType.UnitMoved
         unit.mostRecentMoveType = UnitMovementMemoryType.UnitMoved
         clearPathfindingCache()
+        unit.getOtherEscortUnit()?.movement?.clearPathfindingCache()
+    }
+
+    /**
+     * Undo a swap that failed after step 5 of [swapMoveToTile]: this unit is currently off the map
+     * (its tile slot was released in step 3), [otherUnit] stands somewhere between or on the two tiles.
+     * Placement here deliberately skips [MapUnit.putInTile]'s checks, because it only restores a state that was valid before.
+     */
+    private fun rollbackFailedSwap(
+        otherUnit: MapUnit, theirOldPosition: Tile, theirOldMovement: Float,
+        ourOldPosition: Tile, ourOldMovement: Float, ourPayload: List<MapUnit>
+    ) {
+        fun placeWithoutChecks(movingUnit: MapUnit, tile: Tile) {
+            if (movingUnit.hasTile()) movingUnit.removeFromTile() // no-op if the slot belongs to someone else
+            if (movingUnit.isCivilian()) tile.civilianUnit = movingUnit
+            else tile.militaryUnit = movingUnit
+            movingUnit.currentTile = tile
+        }
+
+        // The other unit first, so that our old tile is free again. Its passengers travelled with it if it moved.
+        val strandedAt = otherUnit.getTile()
+        if (strandedAt != theirOldPosition) {
+            placeWithoutChecks(otherUnit, theirOldPosition)
+            otherUnit.movement.teleportTransportedUnitsTo(strandedAt, theirOldPosition)
+        }
+        otherUnit.currentMovement = theirOldMovement
+
+        placeWithoutChecks(unit, ourOldPosition)
+        for (payload in ourPayload) {
+            placeWithoutChecks(payload, ourOldPosition)
+            payload.isTransported = true
+        }
+        unit.currentMovement = ourOldMovement
+
+        clearPathfindingCache()
+        otherUnit.movement.clearPathfindingCache()
         unit.getOtherEscortUnit()?.movement?.clearPathfindingCache()
     }
 
