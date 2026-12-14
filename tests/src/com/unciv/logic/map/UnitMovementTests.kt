@@ -682,11 +682,24 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
     }
 
     @Test
-    fun failedCivilianSwapRestoresBothEscortPairs() {
+    fun failedCivilianSwapRestoresBothEscortPairsWithoutCollectingRuins() {
         val origin = testGame.tileMap[0, 0]
-        val destination = testGame.tileMap[1, 0]
+        val intermediate = testGame.tileMap[1, 0]
+        val destination = testGame.tileMap[2, 0]
+        // Force the only route through the ruins tile, so the first escort's move would collect it
+        // before the second escort's blocked return move fails without the swap preflight.
+        for (mapTile in testGame.tileMap.tileList) {
+            mapTile.baseTerrain = Constants.mountain
+            mapTile.setTransients()
+        }
         origin.baseTerrain = Constants.coast
         origin.setTransients()
+        intermediate.baseTerrain = Constants.plains
+        intermediate.setTransients()
+        intermediate.setImprovementBasic("Ancient ruins")
+        destination.baseTerrain = Constants.plains
+        destination.setTransients()
+
         val warrior = testGame.addUnit("Warrior", civInfo, origin)
         val settler = testGame.addUnit("Settler", civInfo, origin)
         val otherWarrior = testGame.addUnit("Warrior", civInfo, destination)
@@ -697,12 +710,20 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
         blockedSettler.action = UnitActionType.Paradrop.value
         assertFalse(blockedSettler.movement.canMoveTo(origin, allowSwap = true))
 
+        val warriorMovement = warrior.currentMovement
+        val settlerMovement = settler.currentMovement
+        val viewableTilesBefore = civInfo.viewableTiles.toSet()
+
         warrior.movement.swapMoveToTile(destination, keepEscorting = true)
 
         assertSame(warrior, origin.militaryUnit)
         assertSame(settler, origin.civilianUnit)
         assertSame(otherWarrior, destination.militaryUnit)
         assertSame(blockedSettler, destination.civilianUnit)
+        assertEquals("Ancient ruins", intermediate.improvement)
+        assertEquals(warriorMovement, warrior.currentMovement, 0.0001f)
+        assertEquals(settlerMovement, settler.currentMovement, 0.0001f)
+        assertEquals(viewableTilesBefore, civInfo.viewableTiles)
         for (unit in listOf(warrior, settler, otherWarrior, blockedSettler))
             assertTrue(unit.isEscorting())
     }
