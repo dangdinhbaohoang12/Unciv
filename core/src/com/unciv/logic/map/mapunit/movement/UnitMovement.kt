@@ -756,6 +756,8 @@ class UnitMovement(val unit: MapUnit) {
         if (destination == unit.getTile() || unit.isDestroyed) return true
         if (unit.baseUnit.isAirUnit() || unit.isPreparingParadrop())
             return canMoveTo(destination, carriedPayload = carriedPayload)
+        // Match the swap precondition: do not use guessed paths through unexplored tiles.
+        if (!hasValidExploredPathTo(destination)) return false
 
         val distanceToTiles = getDistanceToTiles()
         val pathToDestination = distanceToTiles.getPathToTile(destination)
