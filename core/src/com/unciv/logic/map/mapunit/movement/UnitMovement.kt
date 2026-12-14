@@ -668,10 +668,11 @@ class UnitMovement(val unit: MapUnit) {
     private fun swapSingleUnitToTile(destination: Tile): Boolean {
         val otherUnit = (if (unit.isCivilian()) destination.civilianUnit else destination.militaryUnit)
             ?: return false
-        unit.stopEscorting()
-        otherUnit.stopEscorting()
+        // Snapshot before stopEscorting() clears either end of an existing escort link.
         val ours = SwapPosition(unit)
         val theirs = SwapPosition(otherUnit)
+        unit.stopEscorting()
+        otherUnit.stopEscorting()
 
         // Release the destination and move our unit there.
         otherUnit.removeFromTile()
