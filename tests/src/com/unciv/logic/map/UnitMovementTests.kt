@@ -682,7 +682,14 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
     }
 
     @Test
-    fun failedCivilianSwapRestoresBothEscortPairsWithoutCollectingRuins() {
+    fun failedCivilianSwapRestoresBothEscortPairsWithoutCollectingRuins() =
+        checkEscortSwapThroughRuins(blockReturn = true)
+
+    @Test
+    fun civilianSwapWithOpenReturnKeepsBothEscortPairsAndCollectsRuins() =
+        checkEscortSwapThroughRuins(blockReturn = false)
+
+    private fun checkEscortSwapThroughRuins(blockReturn: Boolean) {
         val origin = testGame.tileMap[0, 0]
         val intermediate = testGame.tileMap[1, 0]
         val destination = testGame.tileMap[2, 0]
@@ -700,15 +707,25 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
         destination.baseTerrain = Constants.plains
         destination.setTransients()
 
-        val warrior = testGame.addUnit("Warrior", civInfo, origin)
-        val settler = testGame.addUnit("Settler", civInfo, origin)
+        // Disembarking normally uses the whole turn. Leave enough movement for the second step.
+        val warrior = testGame.addDefaultMeleeUnitWithUniques(civInfo, origin, "[1] Movement point cost to disembark")
+        val settlerType = testGame.createBaseUnit("Civilian", "[1] Movement point cost to disembark")
+            .apply { movement = 2 }
+        val settler = testGame.addUnit(settlerType.name, civInfo, origin)
         val otherWarrior = testGame.addUnit("Warrior", civInfo, destination)
-        val settlerType = testGame.createBaseUnit("Civilian", "Cannot embark").apply { movement = 2 }
-        val blockedSettler = testGame.addUnit(settlerType.name, civInfo, destination)
+        val returnSettlerType = if (blockReturn)
+            testGame.createBaseUnit("Civilian", "Cannot embark").name
+        else "Settler"
+        val returnSettler = testGame.addUnit(returnSettlerType, civInfo, destination)
         warrior.startEscorting()
         otherWarrior.startEscorting()
-        blockedSettler.action = UnitActionType.Paradrop.value
-        assertFalse(blockedSettler.movement.canMoveTo(origin, allowSwap = true))
+        // The civilian can paradrop with one movement point. Its movement must not cap the
+        // returning warrior's two-step walk during the outer preflight.
+        returnSettler.currentMovement = 1f
+        returnSettler.action = UnitActionType.Paradrop.value
+        assertEquals(!blockReturn, returnSettler.movement.canMoveTo(
+            origin, allowSwap = true, includeOtherEscortUnit = false
+        ))
 
         val warriorMovement = warrior.currentMovement
         val settlerMovement = settler.currentMovement
@@ -716,15 +733,26 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
 
         warrior.movement.swapMoveToTile(destination, keepEscorting = true)
 
+        if (!blockReturn) {
+            assertSame(warrior, destination.militaryUnit)
+            assertSame(settler, destination.civilianUnit)
+            assertSame(otherWarrior, origin.militaryUnit)
+            assertSame(returnSettler, origin.civilianUnit)
+            assertNotEquals("Ancient ruins", intermediate.improvement)
+            assertTrue(warrior.isEscorting() && settler.isEscorting())
+            assertTrue(otherWarrior.isEscorting() && returnSettler.isEscorting())
+            return
+        }
+
         assertSame(warrior, origin.militaryUnit)
         assertSame(settler, origin.civilianUnit)
         assertSame(otherWarrior, destination.militaryUnit)
-        assertSame(blockedSettler, destination.civilianUnit)
+        assertSame(returnSettler, destination.civilianUnit)
         assertEquals("Ancient ruins", intermediate.improvement)
         assertEquals(warriorMovement, warrior.currentMovement, 0.0001f)
         assertEquals(settlerMovement, settler.currentMovement, 0.0001f)
         assertEquals(viewableTilesBefore, civInfo.viewableTiles)
-        for (unit in listOf(warrior, settler, otherWarrior, blockedSettler))
+        for (unit in listOf(warrior, settler, otherWarrior, returnSettler))
             assertTrue(unit.isEscorting())
     }
 

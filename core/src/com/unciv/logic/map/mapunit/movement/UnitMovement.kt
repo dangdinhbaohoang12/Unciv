@@ -863,7 +863,10 @@ class UnitMovement(val unit: MapUnit) {
         val destinationWasEscortingUnit = destination.militaryUnit?.takeIf { it.isEscorting() }
         val positions = listOfNotNull(unit, escortedUnit, destination.militaryUnit, destination.civilianUnit)
             .map { SwapPosition(it) }
-        unit.stopEscorting() // If a moveToTile comes first - it would try to keep the escort and fail
+        // Check both pairs with their links detached, as in swapSingleUnitToTile.
+        // The original links were saved above for rollback and re-formation after the swap.
+        unit.stopEscorting()
+        destinationWasEscortingUnit?.stopEscorting()
         fun MapUnit.canSwapOrMoveToDestination(): Boolean {
             val occupant = if (isCivilian()) destination.civilianUnit else destination.militaryUnit
             return if (occupant != null) movement.canCompleteSwapTo(destination)
