@@ -823,7 +823,7 @@ class UnitMovement(val unit: MapUnit) {
 
         // Restore positions and all state that moveToTile() may have changed.
         for (state in unitStates) {
-            placeWithoutChecks(state)
+            placeWithoutChecks(state.unit, state.tile)
             state.unit.currentMovement = state.currentMovement
             state.unit.action = state.action
             state.unit.automated = state.automated
