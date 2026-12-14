@@ -609,10 +609,20 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
         val settler = testGame.addUnit("Settler", civInfo, origin)
         val blockedCarrier = testGame.addUnit(blockedCarrierType.name, civInfo, destination)
         carrier.startEscorting()
+        carrier.action = UnitActionType.Fortify.value
+        carrier.turnsFortified = 2
+        carrier.mostRecentMoveType = UnitMovementMemoryType.UnitTeleported
+        fighter.mostRecentMoveType = UnitMovementMemoryType.UnitTeleported
         // The return move silently fails its landing check.
         blockedCarrier.action = UnitActionType.Paradrop.value
         assertFalse(blockedCarrier.movement.canMoveTo(origin, allowSwap = true))
         assertFalse(carrier.cache.ignoresTerrainCost)
+
+        val carrierMovement = carrier.currentMovement
+        val blockedCarrierMovement = blockedCarrier.currentMovement
+        val fighterMovement = fighter.currentMovement
+        val settlerMovement = settler.currentMovement
+        val carrierAttacks = carrier.attacksThisTurn
 
         carrier.movement.swapMoveToTile(destination, keepEscorting = true)
 
@@ -625,9 +635,50 @@ class UnitMovementTests(private val pathfindingAlgorithm: PathfindingAlgorithm) 
         assertTrue(destination.airUnits.isEmpty())
         assertSame(origin, fighter.currentTile)
         assertTrue(fighter.isTransported)
+        assertEquals(carrierMovement, carrier.currentMovement, 0.0001f)
+        assertEquals(blockedCarrierMovement, blockedCarrier.currentMovement, 0.0001f)
+        assertEquals(fighterMovement, fighter.currentMovement, 0.0001f)
+        assertEquals(settlerMovement, settler.currentMovement, 0.0001f)
+        assertEquals(carrierAttacks, carrier.attacksThisTurn)
+        assertEquals(UnitActionType.Fortify.value, carrier.action)
+        assertEquals(2, carrier.turnsFortified)
+        assertEquals(UnitMovementMemoryType.UnitTeleported, carrier.mostRecentMoveType)
+        assertEquals(UnitMovementMemoryType.UnitTeleported, fighter.mostRecentMoveType)
         assertSame(origin, carrier.cache.state.tile)
         assertSame(destination, blockedCarrier.cache.state.tile)
         assertFalse(carrier.cache.ignoresTerrainCost)
+    }
+
+    @Test
+    fun failedSingleUnitSwapRestoresEscortLink() {
+        val origin = testGame.tileMap[0, 0]
+        val destination = testGame.tileMap[1, 0]
+        origin.baseTerrain = Constants.ocean
+        origin.setTransients()
+        destination.baseTerrain = Constants.coast
+        destination.setTransients()
+
+        val carrierType = testGame.createBaseUnit(
+            "Aircraft Carrier", "Can carry [2] [Aircraft] units", "Ignores terrain cost <in [Coast] tiles>"
+        ).apply { movement = 2; strength = 1 }
+        val blockedCarrierType = testGame.createBaseUnit(
+            "Aircraft Carrier", "Cannot enter ocean tiles"
+        ).apply { movement = 2; strength = 1 }
+        val carrier = testGame.addUnit(carrierType.name, civInfo, origin)
+        val settler = testGame.addUnit("Settler", civInfo, origin)
+        val blockedCarrier = testGame.addUnit(blockedCarrierType.name, civInfo, destination)
+        carrier.startEscorting()
+        blockedCarrier.action = UnitActionType.Paradrop.value
+
+        assertFalse(blockedCarrier.movement.canMoveTo(origin, allowSwap = true))
+        carrier.movement.swapMoveToTile(destination)
+
+        assertSame(carrier, origin.militaryUnit)
+        assertSame(settler, origin.civilianUnit)
+        assertSame(blockedCarrier, destination.militaryUnit)
+        assertTrue(carrier.isEscorting())
+        assertTrue(settler.isEscorting())
+        assertSame(settler, carrier.getOtherEscortUnit())
     }
 
     @Test

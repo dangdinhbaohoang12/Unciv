@@ -710,42 +710,60 @@ class UnitMovement(val unit: MapUnit) {
         return true
     }
 
+    private class SwapUnitState(val unit: MapUnit, val tile: Tile) {
+        val currentMovement = unit.currentMovement
+        val action = unit.action
+        val automated = unit.automated
+        val mostRecentMoveType = unit.mostRecentMoveType
+        val turnsFortified = unit.turnsFortified
+        val attacksThisTurn = unit.attacksThisTurn
+        val isTransported = unit.isTransported
+    }
+
     private class SwapPosition(val unit: MapUnit) {
         val tile = unit.getTile()
-        val movement = unit.currentMovement
+        val wasEscorting = unit.isEscorting()
         val passengers = unit.movement.snapshotTransportedPassengers()
+        val unitState = SwapUnitState(unit, tile)
+        val passengerStates = passengers.map { SwapUnitState(it, tile) }
     }
 
     /** Restore previously valid positions without running movement checks or tile entry effects. */
     private fun rollbackFailedSwap(positions: List<SwapPosition>) {
-        fun placeWithoutChecks(movingUnit: MapUnit, tile: Tile) {
+        fun placeWithoutChecks(state: SwapUnitState) {
+            val movingUnit = state.unit
             when {
-                movingUnit.baseUnit.isAirUnit() -> tile.airUnits.add(movingUnit)
-                movingUnit.isCivilian() -> tile.civilianUnit = movingUnit
-                else -> tile.militaryUnit = movingUnit
+                movingUnit.baseUnit.isAirUnit() -> state.tile.airUnits.add(movingUnit)
+                movingUnit.isCivilian() -> state.tile.civilianUnit = movingUnit
+                else -> state.tile.militaryUnit = movingUnit
             }
-            movingUnit.currentTile = tile
+            movingUnit.currentTile = state.tile
         }
 
-        // Vacate all current slots before restoring any original slot.
-        val passengers = positions.flatMap { position -> position.passengers.map { it to position.tile } }.distinct()
-        for (position in positions)
-            position.unit.removeFromTile()
-        for ((passenger, _) in passengers)
-            passenger.removeFromTile()
-        for (position in positions) {
-            placeWithoutChecks(position.unit, position.tile)
-            position.unit.currentMovement = position.movement
+        // Vacate every original unit and passenger slot before restoring any of them.
+        val unitStates = positions.flatMap { listOf(it.unitState) + it.passengerStates }
+            .distinctBy { it.unit }
+        for (state in unitStates)
+            state.unit.removeFromTile()
+
+        // Restore positions and all state that moveToTile() may have changed.
+        for (state in unitStates) {
+            placeWithoutChecks(state)
+            state.unit.currentMovement = state.currentMovement
+            state.unit.action = state.action
+            state.unit.automated = state.automated
+            state.unit.mostRecentMoveType = state.mostRecentMoveType
+            state.unit.turnsFortified = state.turnsFortified
+            state.unit.attacksThisTurn = state.attacksThisTurn
+            state.unit.isTransported = state.isTransported
+            state.unit.updateUniques()
+            state.unit.movement.clearPathfindingCache()
         }
-        for ((passenger, tile) in passengers) {
-            placeWithoutChecks(passenger, tile)
-            passenger.isTransported = true
-            passenger.updateUniques()
-            passenger.movement.clearPathfindingCache()
-        }
+
+        // stopEscorting() clears both ends of the link. Rebuild every original pair only after
+        // all units have returned to their original tiles.
         for (position in positions) {
-            position.unit.updateUniques()
-            position.unit.movement.clearPathfindingCache()
+            if (position.wasEscorting) position.unit.startEscorting()
             position.unit.getOtherEscortUnit()?.movement?.clearPathfindingCache()
         }
     }
