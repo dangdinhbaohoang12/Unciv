@@ -550,7 +550,8 @@ class MapUnit : IsPartOfGameInfoSerialization {
             tile.isWater && isFriendlyTerritory && cache.canMoveOnWater -> 20 // Treated as a water unit on friendly water
             // On foreign water, a positive tile healing bonus (such as Supply's 15 HP) replaces the 10 HP base heal.
             hasWaterHealingPermission && !isFriendlyTerritory && healingUniques.none {
-                it.params[0].toInt() > 0 && it.hasModifier(UniqueType.ConditionalInTiles)
+                it.params[0].toInt() > 0 &&
+                    (it.hasModifier(UniqueType.ConditionalInTiles) || it.hasModifier(UniqueType.ConditionalInTilesNot))
             } -> 10
             tile.isWater -> 0 // All other water cases
             isFriendlyTerritory -> 20 // Allied territory
