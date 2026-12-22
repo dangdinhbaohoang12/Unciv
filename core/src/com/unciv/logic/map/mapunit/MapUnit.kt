@@ -563,7 +563,6 @@ class MapUnit : IsPartOfGameInfoSerialization {
         healing += healingUniques.sumOf { it.params[0].toInt() }
 
         val healingCity = tile.getTilesInDistance(1).firstOrNull {
-        val healingCity = tile.getTilesInDistance(1).firstOrNull {
             it.isCityCenter() && it.getCity()!!.getMatchingUniques(UniqueType.CityHealingUnits).any()
         }?.getCity()
         if (healingCity != null) {
