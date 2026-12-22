@@ -524,34 +524,45 @@ class MapUnit : IsPartOfGameInfoSerialization {
         return getMatchingUniques(UniqueType.HealAdjacentUnits).sumOf { it.params[0].toInt() }
     }
 
-    @Readonly fun getHealAmountForCurrentTile() = healingAmountForTile(getTile(), noTerrainDamage = true)
+    @Readonly
+    fun getHealAmountForCurrentTile() = when {
+        health >= 100 -> 0 // No need to heal if at max health
+        else -> healingAmountForTile(getTile(), noTerrainDamage = true)
+    }
+
+    @Readonly fun canHealInCurrentTile() = getHealAmountForCurrentTile() > 0
 
     /** Returns the health points [MapUnit] will receive if healing on [tile] */
     @Readonly
     fun healingAmountForTile(tile: Tile, noTerrainDamage: Boolean = false): Int {
         if (isEmbarkedAt(tile)) return 0 // embarked units can't heal
-        if (health >= 100) return 0 // No need to heal if at max health
-        if (hasUnique(UniqueType.HealOnlyByPillaging, checkCivInfoUniques = true)) return 0
+        val healingContext = cache.state.copy(tile = tile)
+        if (hasUnique(UniqueType.HealOnlyByPillaging, healingContext, checkCivInfoUniques = true)) return 0
 
         val isFriendlyTerritory = tile.isFriendlyTerritory(civ)
+        val hasWaterHealingPermission = tile.isWater &&
+            hasUnique(UniqueType.HealsOutsideFriendlyTerritory, healingContext, checkCivInfoUniques = true)
+        val healingUniques = getMatchingUniques(UniqueType.Heal, healingContext, checkCivInfoUniques = true)
 
         var healing = when {
             tile.isCityCenter() -> 25
             tile.isWater && isFriendlyTerritory && (baseUnit.isWaterUnit || isTransported) -> 20 // Water unit on friendly water
             tile.isWater && isFriendlyTerritory && cache.canMoveOnWater -> 20 // Treated as a water unit on friendly water
+            // On foreign water, a positive tile healing bonus (such as Supply's 15 HP) replaces the 10 HP base heal.
+            hasWaterHealingPermission && !isFriendlyTerritory && healingUniques.none {
+                it.params[0].toInt() > 0 && it.hasModifier(UniqueType.ConditionalInTiles)
+            } -> 10
             tile.isWater -> 0 // All other water cases
             isFriendlyTerritory -> 20 // Allied territory
             tile.getOwner() == null -> 10 // Neutral territory
             else -> 10 // Enemy territory
         }
 
-        @Suppress("KotlinConstantConditions") // Wrong warning. isWater **is** dynamic, set in Tile.setTerrainTransients
-        val mayHeal = healing > 0 || (tile.isWater && hasUnique(UniqueType.HealsOutsideFriendlyTerritory, checkCivInfoUniques = true))
-        @Suppress("KotlinConstantConditions") // Warning is right, but `return healing` reads nicer than `return 0`
-        if (!mayHeal) return healing
+        if (healing == 0 && !hasWaterHealingPermission) return 0
 
-        healing += getMatchingUniques(UniqueType.Heal, checkCivInfoUniques = true).sumOf { it.params[0].toInt() }
+        healing += healingUniques.sumOf { it.params[0].toInt() }
 
+        val healingCity = tile.getTilesInDistance(1).firstOrNull {
         val healingCity = tile.getTilesInDistance(1).firstOrNull {
             it.isCityCenter() && it.getCity()!!.getMatchingUniques(UniqueType.CityHealingUnits).any()
         }?.getCity()
@@ -563,7 +574,7 @@ class MapUnit : IsPartOfGameInfoSerialization {
         }
 
         val maxAdjacentHealingBonus = tile.neighbors
-            .flatMap { it.getUnits() }.filter { it.civ == civ }
+            .flatMap { it.getUnits() }.filter { it != this && it.civ == civ }
             .maxOfOrNull { it.adjacentHealingBonus() }
         if (maxAdjacentHealingBonus != null)
             healing += maxAdjacentHealingBonus
