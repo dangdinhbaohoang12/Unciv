@@ -680,6 +680,7 @@ class MapUnit : IsPartOfGameInfoSerialization {
     fun canTransport(unit: MapUnit): Boolean {
         if (owner != unit.owner) return false
         if (!isTransportTypeOf(unit)) return false
+        if (cannotCarry(unit)) return false
         if (checkCarryCapacity(unit) <= 0) return false
         return true
     }
